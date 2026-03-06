@@ -1,0 +1,71 @@
+// ==========================================================
+// DICCIONARIO DE CONSULTAS COMPLEJAS - OPTIMIZADOR LOGÍSTICO
+// PROYECTO: RED DE DISTRIBUCIÓN PUERTO ORDAZ (UNEG)
+// ==========================================================
+
+// 1. ANÁLISIS DE CAPACIDAD VS DEMANDA (Subconsultas)
+// Propósito: Compara la capacidad del Almacén con la demanda total de sus puntos de entrega.
+MATCH (a:Almacen)
+CALL {
+    WITH a
+    MATCH (a)-[:CONECTA_A*..2]->(p:PuntoEntrega)
+    RETURN sum(p.demanda) AS DemandaTotal
+}
+RETURN a.nombre AS Almacen, 
+       a.capacidad_max AS Capacidad_Sede, 
+       DemandaTotal AS Carga_Requerida,
+       (a.capacidad_max - DemandaTotal) AS Margen_Operativo;
+
+
+// 2. SIMULACIÓN DE ESCENARIOS DE TRÁFICO (UNWIND)
+// Propósito: Estima el impacto de un aumento del 50% y 100% en el tráfico de la ciudad.
+UNWIND [1.5, 2.0] AS factor_trafico
+MATCH ()-[r:CONECTA_A]->()
+WITH factor_trafico, avg(r.distancia * factor_trafico) AS CostoMedio
+RETURN factor_trafico AS Escenario_Multiplicador, 
+       round(CostoMedio, 2) AS Costo_Promedio_Estimado;
+
+
+// 3. REPORTE DE RUTAS MULTIETAPA (COLLECT)
+// Propósito: Lista de forma agrupada todos los clientes bajo la jurisdicción del CD.
+MATCH (a:Almacen)-[:CONECTA_A*..3]->(p:PuntoEntrega)
+RETURN a.nombre AS Centro_Distribucion, 
+       collect(DISTINCT p.nombre) AS Cartera_Clientes,
+       count(DISTINCT p.nombre) AS Total_Puntos_Alcanzables;
+
+
+// 4. CÁLCULO DE COSTO ACUMULADO (REDUCE)
+// Propósito: Suma el costo logístico de cada tramo en rutas que pasan por múltiples intersecciones.
+MATCH path = (a:Almacen)-[:CONECTA_A*..3]->(p:PuntoEntrega)
+RETURN p.nombre AS Punto_Destino,
+       [n in nodes(path) | n.nombre] AS Trayectoria_Completa,
+       reduce(total = 0.0, r in relationships(path) | total + r.costo) AS Costo_Logistico_Total
+ORDER BY Costo_Logistico_Total ASC;
+
+
+// 5. IDENTIFICACIÓN DE NODOS CRÍTICOS (Centralidad)
+// Propósito: Identifica las intersecciones con mayor flujo de conexiones (puntos estratégicos).
+MATCH (i:Interseccion)
+OPTIONAL MATCH (i)-[r:CONECTA_A]-()
+WITH i, count(r) AS Grado_Conectividad
+WHERE Grado_Conectividad > 0
+RETURN i.nombre AS Interseccion_Vial, 
+       Grado_Conectividad AS Flujo_Relaciones,
+       CASE 
+         WHEN Grado_Conectividad > 2 THEN 'ALTA IMPORTANCIA'
+         ELSE 'NORMAL' 
+       END AS Clasificacion_Estrategica
+ORDER BY Grado_Conectividad DESC;
+
+// ==========================================================
+// PLUS: ALGORITMO DE DIJKSTRA (GDS)
+// ==========================================================
+// Requisito: Requiere que la proyección 'ProyectoUNEG' esté en memoria.
+MATCH (source:Almacen {nombre: 'CD Puerto Ordaz'}), (target:PuntoEntrega)
+CALL gds.shortestPath.dijkstra.stream('ProyectoUNEG', {
+    sourceNode: source,
+    targetNode: target,
+    relationshipWeightProperty: 'costo'
+})
+YIELD totalCost, path
+RETURN nodes(path) AS Ruta_Optimizada, totalCost AS Costo_Final_GDS;
